@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RUAMUP">
+<meta name="theme-color" content="#0A0A0D">
+<title>RUAMUP</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0A0A0D;color:#F4EFE0;font-family:-apple-system,"Sukhumvit Set",Thonburi,sans-serif;font-size:16px}
+main{max-width:640px;margin:0 auto;padding:16px 16px 100px}
+h1{color:#D4AF37;letter-spacing:4px;margin:0}
+h2{color:#D4AF37;font-size:18px;margin:20px 0 8px}
+input,select,button{font:inherit;min-height:44px;border-radius:10px}
+input,select{width:100%;margin:4px 0;padding:0 12px;background:#0A0A0D;color:#F4EFE0;border:1px solid #6B7794;color-scheme:dark}
+button{border:1px solid #D4AF37;background:#111A30;color:#D4AF37;padding:0 14px;cursor:pointer}
+button.on,button.main{background:#D4AF37;color:#0A0A0D;font-weight:700}
+.card{background:#111A30;border:1px solid #34415F;border-radius:12px;padding:12px;margin:8px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>.grow{flex:1;min-width:0}
+.muted{color:#B9BFCE;font-size:14px}
+.doing{color:#FFE14D}.done{color:#3FBF7F}.left{color:#FF6B5E}
+button.st{flex:1;font-size:13px;color:#F4EFE0;background:transparent;border-width:2px;padding:0 4px}
+button.st.doing{border-color:#FFE14D}button.st.done{border-color:#3FBF7F}button.st.left{border-color:#FF6B5E}
+button.st.doing.on{background:#FFE14D;color:#0A0A0D}button.st.done.on{background:#3FBF7F;color:#0A0A0D}button.st.left.on{background:#FF6B5E;color:#0A0A0D}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0A0A0D;border-top:1px solid #D4AF37;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;min-height:60px;background:#0A0A0D}
+nav button.on{background:#D4AF37}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center;font-size:13px}
+.grid div{min-height:40px;padding:4px 0;border-radius:8px;background:#111A30}
+.grid div.today{background:#D4AF37;color:#0A0A0D}
+.chart{display:flex;gap:12px;align-items:flex-end}
+.chart>div{flex:1;text-align:center;font-size:13px}
+.bars{display:flex;gap:3px;align-items:flex-end;justify-content:center}
+.bars span{display:block;width:28%;max-width:28px;font-size:12px}
+.bars i{display:block;border-radius:4px 4px 0 0}
+#msg{position:sticky;top:0;z-index:2;background:#1A2644;color:#D4AF37;padding:10px 16px;text-align:center}
+#msg:empty{display:none}
+</style>
+</head>
+<body>
+<div id="msg" role="status"></div>
+<main id="app">กำลังโหลด…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const db = supabase.createClient(
+  'https://gxqtuvvvppuutbsrijju.supabase.co',
+  'sb_publishable_s35qRiqV2N-kBIcn4zS9Ew_5hG_paP4'
+);
+const MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+const ST = { doing: 'กำลังดำเนินการ', done: 'เสร็จ', left: 'ค้าง' };
+const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const thai = (s) => Number(s.slice(8)) + ' ' + MONTHS[Number(s.slice(5, 7)) - 1];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const $ = (s) => document.querySelector(s);
+
+const S = { me: null, people: [], tasks: [], events: [], routines: [], stats: [], tab: 'today', period: 'day', month: todayStr().slice(0, 7), pick: '', f: {} };
+const isAdmin = () => S.me.role === 'admin';
+const staff = () => S.people.filter((p) => p.role === 'staff');
+const nameOf = (id) => (S.people.find((p) => p.id === id) || {}).name || '';
+
+let timer;
+function say(text) {
+  $('#msg').textContent = text;
+  clearTimeout(timer);
+  timer = setTimeout(() => { $('#msg').textContent = ''; }, 5000);
+}
+async function run(query) {
+  const { data, error } = await query;
+  if (error) { say('เกิดข้อผิดพลาด: ' + error.message); throw error; }
+  return data;
+}
+
+async function load() {
+  const { data } = await db.auth.getSession();
+  if (!data.session) { S.me = null; return render(); }
+  S.people = await run(db.from('profiles').select('*').order('name'));
+  S.me = S.people.find((p) => p.id === data.session.user.id);
+  await run(db.rpc('make_today_tasks'));
+  const today = todayStr(), first = today.slice(0, 8) + '01';
+  const [tasks, events, stats, routines] = await Promise.all([
+    run(db.from('tasks').select('*').or(`work_date.gte.${first},status.neq.done`).order('work_date').order('due_time')),
+    run(db.from('events').select('*').order('event_date').order('event_time')),
+    run(db.rpc('team_stats', { from_date: S.period === 'day' ? today : first, to_date: today })),
+    isAdmin() ? run(db.from('routines').select('*').eq('active', true).order('due_time')) : []
+  ]);
+  Object.assign(S, { tasks, events, stats, routines });
+  render();
+}
+
+// อ่านข้อความ เช่น "พรุ่งนี้ 10:00 ให้ฟ้าส่งใบเสนอราคา"
+function read(input) {
+  let text = input.trim(), date = null, time = null;
+  const today = todayStr();
+  const tm = text.match(/(\d{1,2})[:.](\d{2})(\s*น\.)?/);
+  if (tm && +tm[1] < 24 && +tm[2] < 60) { time = tm[1].padStart(2, '0') + ':' + tm[2]; text = text.replace(tm[0], ' '); }
+  const names = MONTHS.map((m) => m.replace(/\./g, '\\.')).join('|');
+  const dm = text.match(new RegExp('(?:วันที่\\s*)?(\\d{1,2})\\s*(' + names + ')')) || text.match(/วันที่\s*(\d{1,2})/);
+  if (dm) {
+    let y = +today.slice(0, 4);
+    const now = +today.slice(5, 7);
+    const m = dm[2] ? MONTHS.indexOf(dm[2]) + 1 : now;
+    if (m < now) y += 1;
+    const d = new Date(Date.UTC(y, m - 1, +dm[1]));
+    if (d.getUTCDate() !== +dm[1]) return { date: '', time, text: '' };
+    date = d.toISOString().slice(0, 10);
+    text = text.replace(dm[0], ' ');
+  } else if (text.includes('พรุ่งนี้')) { date = addDays(today, 1); text = text.replace('พรุ่งนี้', ' '); }
+  else if (text.includes('วันนี้')) { date = today; text = text.replace('วันนี้', ' '); }
+  return { date, time, text: text.replace(/\s+/g, ' ').trim() };
+}
+
+async function addTask() {
+  const r = read(S.f.task || ''), note = (S.f.taskNote || '').trim();
+  let who = S.me, title = r.text;
+  if (isAdmin()) {
+    const short = (p) => p.name.replace('คุณ', '');
+    let found = staff().filter((p) => title.includes('ให้' + short(p)) || title.includes('คุณ' + short(p)) || title.includes('ให้' + p.name));
+    if (!found.length) found = staff().filter((p) => title.includes(short(p)));
+    if (found.length !== 1) return say('ระบุชื่อ 1 คน: ' + staff().map((p) => p.name).join(', '));
+    who = found[0];
+    title = title.replace(new RegExp('(ให้\\s*)?(คุณ\\s*)?' + short(who)), ' ').replace(/\s+/g, ' ').trim();
+  }
+  const date = r.date === null ? todayStr() : r.date;
+  if (!title || !date || date < todayStr()) return say('ตรวจชื่องานและวันที่อีกครั้ง (ไม่ย้อนหลัง)');
+  await run(db.from('tasks').insert({ assignee: who.id, title, work_date: date, due_time: r.time || '17:00', note }));
+  S.f.task = S.f.taskNote = '';
+  await run(db.from('events').insert({ title: title + ' (' + who.name + ')', event_date: date, event_time: r.time, note }));
+  say('บันทึกงานแล้ว');
+  await load();
+}
+
+async function addEvent() {
+  const r = read(S.f.event || '');
+  if (!r.date || !r.text) return say('พิมพ์แบบนี้: 5 ม.ค. 14:00 ประชุมลูกค้า');
+  const title = r.text + (isAdmin() ? '' : ' (' + S.me.name + ')');
+  await run(db.from('events').insert({ title, event_date: r.date, event_time: r.time, note: (S.f.eventNote || '').trim() }));
+  S.f.event = S.f.eventNote = '';
+  S.month = r.date.slice(0, 7);
+  say('ลงปฏิทินแล้ว');
+  await load();
+}
+
+async function addRoutine() {
+  const title = (S.f.rTitle || '').trim(), who = S.f.rWho || (staff()[0] || {}).id;
+  if (!title || !who) return say('ใส่ชื่องานและเลือกคน');
+  await run(db.from('routines').insert({ assignee: who, title, due_time: S.f.rTime || '17:00' }));
+  S.f.rTitle = '';
+  say('เพิ่มงานประจำแล้ว');
+  await load();
+}
+
+const field = (key, hint, type = 'text') =>
+  `<input type="${type}" data-f="${key}" aria-label="${hint}" placeholder="${hint}" value="${esc(S.f[key])}">`;
+const counts = (list) => Object.keys(ST).map((k) => `<span class="${k}">${ST[k]} ${list.filter((t) => t.status === k).length}</span>`).join(' · ');
+
+function taskCard(t) {
+  const mine = t.assignee === S.me.id;
+  return `<div class="card"><b>${esc(t.title)}</b>
+    <div class="muted">${thai(t.work_date)} · ${t.due_time.slice(0, 5)} น. · ${esc(nameOf(t.assignee))}</div>
+    ${t.note ? `<div class="muted">หมายเหตุ: ${esc(t.note)}</div>` : ''}
+    <div class="${t.status}">${ST[t.status]}</div>
+    ${mine ? `<div class="row">${Object.keys(ST).map((k) => `<button class="st ${k} ${t.status === k ? 'on' : ''}" data-act="status" data-id="${t.id}" data-v="${k}">${ST[k]}</button>`).join('')}</div>` : ''}
+    ${t.status !== 'done' ? `<label class="muted">กำหนดเสร็จ <input type="date" data-finish="${t.id}" value="${t.finish_by || ''}" min="${todayStr()}"></label>` : ''}
+  </div>`;
+}
+
+function todayPage() {
+  const today = todayStr();
+  const list = S.tasks.filter((t) => !S.pick || t.assignee === S.pick);
+  const now = list.filter((t) => t.work_date === today);
+  const old = list.filter((t) => t.work_date < today && t.status !== 'done');
+  const later = list.filter((t) => t.work_date > today);
+  return `<div class="card">${counts(now)}</div>
+    ${isAdmin() ? staff().map((p) => `<div class="card muted"><b>${esc(p.name)}</b><br>${counts(now.filter((t) => t.assignee === p.id))} · ค้างเก่า ${old.filter((t) => t.assignee === p.id).length}</div>`).join('') : ''}
+    <h2>เพิ่มงาน</h2>
+    ${field('taskNote', 'หมายเหตุ (ถ้ามี)')}
+    ${field('task', isAdmin() ? 'พรุ่งนี้ 10:00 ให้ฟ้าส่งใบเสนอราคา' : 'วันนี้ 15:00 โทรหาลูกค้า')}
+    <button class="main" data-act="task">ส่ง</button>
+    <h2>งานวันนี้</h2>${now.map(taskCard).join('') || '<div class="muted">ยังไม่มีงาน</div>'}
+    <h2>งานค้างจากวันก่อน (${old.length})</h2>${old.map(taskCard).join('')}
+    ${later.length ? '<h2>งานล่วงหน้า</h2>' + later.map(taskCard).join('') : ''}
+    ${isAdmin() ? `<h2>งานประจำ (จันทร์–ศุกร์)</h2>
+      ${S.routines.map((r) => `<div class="card row"><div class="grow">${esc(r.title)}<div class="muted">${esc(nameOf(r.assignee))} · ${r.due_time.slice(0, 5)} น.</div></div><button data-act="stop" data-id="${r.id}">หยุด</button></div>`).join('')}
+      <select data-f="rWho" aria-label="ผู้รับผิดชอบ">${staff().map((p) => `<option value="${p.id}" ${S.f.rWho === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      ${field('rTitle', 'ชื่องานประจำ')}${field('rTime', 'เวลา', 'time')}
+      <button class="main" data-act="routine">เพิ่มงานประจำ</button>` : ''}`;
+}
+
+function calendarPage() {
+  const [y, m] = S.month.split('-').map(Number);
+  const start = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const list = S.events.filter((e) => e.event_date.startsWith(S.month));
+  let cells = ['อา','จ','อ','พ','พฤ','ศ','ส'].map((d) => `<div>${d}</div>`).join('') + '<div></div>'.repeat(start);
+  for (let d = 1; d <= days; d++) {
+    const date = S.month + '-' + String(d).padStart(2, '0');
+    cells += `<div class="${date === todayStr() ? 'today' : ''}">${d}<br>${list.some((e) => e.event_date === date) ? '●' : ''}</div>`;
+  }
+  return `<div class="row"><button data-act="month" data-v="-1" aria-label="เดือนก่อน">‹</button><h2 class="grow" style="text-align:center">${MONTHS[m - 1]} ${y + 543}</h2><button data-act="month" data-v="1" aria-label="เดือนถัดไป">›</button></div>
+    <div class="grid">${cells}</div>
+    ${list.map((e) => `<div class="card row"><div class="grow"><b>${esc(e.title)}</b><div class="muted">${thai(e.event_date)}${e.event_time ? ' · ' + e.event_time.slice(0, 5) + ' น.' : ''}${e.note ? '<br>หมายเหตุ: ' + esc(e.note) : ''}</div></div>${isAdmin() || e.owner === S.me.id ? `<button data-act="delEvent" data-id="${e.id}">ลบ</button>` : ''}</div>`).join('')}
+    <h2>เพิ่มนัดหมาย</h2>
+    ${field('eventNote', 'หมายเหตุ (ถ้ามี)')}${field('event', '5 ม.ค. 14:00 ประชุมลูกค้า')}
+    <button class="main" data-act="event">ส่ง</button>`;
+}
+
+function reportPage() {
+  const today = todayStr(), month = S.period === 'month';
+  const max = Math.max(1, ...S.stats.flatMap((s) => [s.doing, s.done, s.pending]));
+  const bar = (n, color) => `<span>${n}<i style="height:${Math.round(n / max * 100)}px;background:${color}"></i></span>`;
+  const people = isAdmin() ? staff() : [S.me];
+  return `<div class="row">${[['day', 'รายวัน'], ['month', 'รายเดือน']].map(([v, n]) => `<button class="grow ${S.period === v ? 'on' : ''}" data-act="period" data-v="${v}">${n}</button>`).join('')}</div>
+    <h2>เปรียบเทียบทีม${month ? 'เดือนนี้' : 'วันนี้'}</h2>
+    <div class="card"><div class="muted"><span class="doing">■ กำลังดำเนินการ</span> <span class="done">■ เสร็จ</span> <span class="left">■ ค้าง</span></div>
+    <div class="chart">${S.stats.map((s) => `<div><div class="bars">${bar(s.doing, '#FFE14D')}${bar(s.done, '#3FBF7F')}${bar(s.pending, '#FF6B5E')}</div>${esc(s.name)}</div>`).join('')}</div></div>
+    ${people.map((p) => {
+      const list = S.tasks.filter((t) => t.assignee === p.id && (month ? t.work_date >= today.slice(0, 8) + '01' && t.work_date <= today : t.work_date === today));
+      return `<div class="card"><b>${esc(p.name)}</b><div>${counts(list)}</div>${list.map((t) => `<div class="${t.status}">${ST[t.status]}: ${esc(t.title)}${month ? ' (' + thai(t.work_date) + ')' : ''}${t.status !== 'done' && t.finish_by ? ' · เสร็จภายใน ' + thai(t.finish_by) : ''}</div>`).join('')}</div>`;
+    }).join('')}`;
+}
+
+function render() {
+  const app = $('#app');
+  if (!S.me) {
+    app.innerHTML = `<h1 style="text-align:center;font-size:44px;margin:60px 0 24px">RUAMUP</h1>
+      <form id="login">${field('email', 'อีเมล', 'email')}${field('password', 'รหัสผ่าน', 'password')}<button class="main" style="width:100%">เข้าสู่ระบบ</button></form>`;
+    return;
+  }
+  app.innerHTML = `<div class="row"><h1 class="grow">RUAMUP</h1><button data-act="refresh" aria-label="โหลดใหม่">↻</button><button data-act="logout">ออก</button></div>
+    <div class="muted">${esc(S.me.name)} · ${thai(todayStr())}</div>
+    ${isAdmin() && S.tab === 'today' ? `<div class="row">${[{ id: '', name: 'ทุกคน' }].concat(staff()).map((p) => `<button class="${S.pick === p.id ? 'on' : ''}" data-act="pick" data-v="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+    ${S.tab === 'today' ? todayPage() : S.tab === 'cal' ? calendarPage() : reportPage()}
+    <nav>${[['today', 'งานวันนี้'], ['cal', 'ปฏิทิน'], ['report', 'รายงาน']].map(([v, n]) => `<button class="${S.tab === v ? 'on' : ''}" data-act="tab" data-v="${v}">${n}</button>`).join('')}</nav>`;
+}
+
+const ACTIONS = {
+  tab: async (v) => { S.tab = v; render(); window.scrollTo(0, 0); await load(); },
+  pick: (v) => { S.pick = v; render(); },
+  period: async (v) => { S.period = v; await load(); },
+  month: (v) => { const [y, m] = S.month.split('-').map(Number); S.month = new Date(Date.UTC(y, m - 1 + Number(v), 1)).toISOString().slice(0, 7); render(); },
+  status: async (v, id) => { await run(db.from('tasks').update({ status: v }).eq('id', id)); await load(); },
+  stop: async (v, id) => { await run(db.from('routines').update({ active: false }).eq('id', id)); await load(); },
+  delEvent: async (v, id) => { if (confirm('ลบนัดหมายนี้?')) { await run(db.from('events').delete().eq('id', id)); await load(); } },
+  task: addTask, event: addEvent, routine: addRoutine, refresh: load,
+  logout: async () => { await db.auth.signOut(); Object.assign(S, { me: null, tab: 'today', pick: '', f: {}, tasks: [], events: [], stats: [], routines: [] }); render(); }
+};
+
+let busy = false;
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b || busy) return;
+  busy = true;
+  try { await ACTIONS[b.dataset.act](b.dataset.v, b.dataset.id); } catch (err) { console.error(err); }
+  busy = false;
+});
+document.addEventListener('input', (e) => { if (e.target.dataset.f) S.f[e.target.dataset.f] = e.target.value; });
+document.addEventListener('change', async (e) => {
+  const id = e.target.dataset.finish;
+  if (id) { await run(db.from('tasks').update({ finish_by: e.target.value || null }).eq('id', id)); say('บันทึกวันเสร็จแล้ว'); await load(); }
+});
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const { error } = await db.auth.signInWithPassword({ email: (S.f.email || '').trim(), password: S.f.password || '' });
+  if (error) return say('เข้าสู่ระบบไม่ได้: ' + error.message);
+  S.f = {};
+  await load();
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) load().catch(console.error); });
+load().catch((e) => { console.error(e); say('โหลดไม่สำเร็จ ลองรีเฟรชหน้า'); });
+</script>
+</body>
+</html>
